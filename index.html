@@ -406,6 +406,8 @@ const MIN_YEAR = TODAY.getFullYear();
 const MONTHS_AHEAD = 2;
 const MAX_EXTRA_MONTHS = 6;   // safety limit on automatic extension
 let extraMonths = 0;
+let startOffset = 0;      // 0 = the calendar starts at the current month; 1 = nothing left to see or do in it, so it starts at the next month
+let startChosen = false;  // the starting month is decided once, when the data first arrives
 
 // ── STATE ───────────────────────────────────────────────────────
 let bookedKeys = new Set();
@@ -415,7 +417,7 @@ let scheduleMap = {};
 let eventUrlByLabel = {};   // normalised event name -> first link found for it in the Schedule tab
 let lockedMonths = new Set();
 let alternateAnchors = []; // Friday dates that anchor biweekly availability (from the Schedule tab)
-let autoAnchors = [];      // same idea, created automatically for months that open because everything before them is full/locked
+let autoAnchors = [];      // same idea, created automatically for every month not set up in the Schedule tab (see EVERY-SECOND-WEEKEND CYCLE)
 let selDate = null;
 let selTime = null;
 let viewYear = MIN_YEAR;
@@ -605,6 +607,10 @@ async function fetchData() {
     });
 
     loadState = 'ok';
+    if (!startChosen) {
+      startChosen = true;
+      try { chooseStartMonth(); } catch (e2) { startOffset = 0; console.warn('Could not choose the start month:', e2); }
+    }
   } catch(err) {
     loadState = 'error';
     console.warn('Could not load data:', err);
@@ -646,7 +652,7 @@ function monthHasAvailable(year, month) {
 }
 
 // ── MONTH WINDOW (grows automatically when every shown month is full) ──
-function monthStart(offset) { return new Date(MIN_YEAR, MIN_MONTH + offset, 1); }
+function monthStart(offset) { return new Date(MIN_YEAR, MIN_MONTH + startOffset + offset, 1); }
 
 function lastOpenMonth() {
   const d = monthStart(MONTHS_AHEAD + extraMonths);
@@ -663,64 +669,149 @@ function weekendFriday(d) {
   return f;
 }
 
-// First "on" Friday of a month that opens automatically: the every-second-weekend cycle continues from the
-// last reserved weekend before that month. If someone has already reserved a weekend inside the month, that
-// reservation fixes the cycle instead (so a reserved date never ends up off the cycle).
-// Returns null when nothing has been reserved yet (there is no cycle to continue).
-function autoAnchorFor(year, month) {
-  const start = new Date(year, month, 1);
-  const end = new Date(year, month + 1, 1);
-  let before = null, inside = null;
+// ── EVERY-SECOND-WEEKEND CYCLE ──────────────────────────────────────────────────────────────
+// Months are worked through in order, and each month passes a cycle on to the next one:
+//   • a month with a reserved weekend passes on its LAST reserved weekend;
+//   • a month with no reservation passes on its own open weekends (its cycle, or - if every weekend is open - its last open weekend);
+//   • a month you set up with an "alternate" row passes on that pattern (it carries on into the following months);
+//   • a locked month has no dates, so it passes on whatever it received.
+// A month that you did not set up yourself (no "alternate" row, not locked) then opens with every second weekend,
+// continuing that cycle. If someone has already reserved a weekend inside the month, that reservation fixes the
+// cycle for the month (so a reserved date is never left off its cycle).
+// Dates you open by hand with the "Open" label never set the cycle. With nothing to continue from, a month shows every weekend.
+
+// Reserved dates (not the ones opened by hand), oldest first
+function reservedDatesSorted() {
+  const out = [];
   bookedKeys.forEach(function(k) {
     const se = scheduleMap[k];
-    if (se && se.type === 'open') return;            // dates opened by hand do not set the cycle
+    if (se && se.type === 'open') return;
     const p = k.split('-');
-    const d = new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10));
-    if (d < start) { if (!before || d > before) before = d; }
-    else if (d < end) { if (!inside || d < inside) inside = d; }
+    out.push(new Date(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10)));
   });
-  const ref = inside || before;
-  if (!ref) return null;
-  const f = weekendFriday(ref);
-  if (inside) {
-    while (new Date(f.getFullYear(), f.getMonth(), f.getDate() - 14) >= start) f.setDate(f.getDate() - 14);
-    while (f < start) f.setDate(f.getDate() + 14);
-  } else {
-    f.setDate(f.getDate() + 14);                     // the weekend two weeks after the last reserved one...
-    while (f < start) f.setDate(f.getDate() + 14);   // ...and every second weekend after that
-  }
+  out.sort(function(a, b) { return a - b; });
+  return out;
+}
+
+// Friday of the cycle that ref belongs to, that is the first one on or after the start of the month
+function cycleFridayFrom(ref, start) {
+  const f = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate());
+  while (f < start) f.setDate(f.getDate() + 14);
+  while (new Date(f.getFullYear(), f.getMonth(), f.getDate() - 14) >= start) f.setDate(f.getDate() - 14);
   return f;
 }
 
+// In a month where every weekend is open: the last Friday whose weekend can still be booked
+// (not in the past, not an event or blocked date, and not a date opened by hand)
+function lastOpenFriday(year, month) {
+  for (let d = new Date(year, month + 1, 0); d.getMonth() === month; d.setDate(d.getDate() - 1)) {
+    if (d.getDay() !== 5) continue;
+    const sunday = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 2);
+    if (sunday < TODAY) return null;                 // this weekend, and every earlier one, has passed
+    const key = dateKey(d);
+    if (scheduleMap[key] || bookedWeeks.has(key)) continue;
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  }
+  return null;
+}
+
+// Cycle Fridays for the months shown (offsets 0..lastOffset), plus the cycle the next month would continue from
+function buildCycle(lastOffset, reserved) {
+  const out = [];
+  let carry = null;
+  const firstStart = monthStart(0);
+  for (let i = reserved.length - 1; i >= 0; i--) {
+    if (reserved[i] < firstStart) { carry = weekendFriday(reserved[i]); break; }   // last reserved weekend before the first month shown
+  }
+  for (let i = 0; i <= lastOffset; i++) {
+    const s = monthStart(i), e = monthStart(i + 1);
+    const y = s.getFullYear(), m = s.getMonth();
+    const locked = lockedMonths.has(y + '-' + String(m + 1).padStart(2, '0'));
+    const own = alternateAnchors.filter(function(a) { return a.getFullYear() === y && a.getMonth() === m; })[0];
+    const inside = reserved.filter(function(d) { return d >= s && d < e; });
+
+    let anchor = null;
+    if (!locked && !own) {
+      if (inside.length) anchor = cycleFridayFrom(weekendFriday(inside[0]), s);
+      else if (carry) anchor = cycleFridayFrom(carry, s);
+      if (anchor) out.push(anchor);
+    }
+
+    // what the next month continues from
+    if (inside.length) carry = weekendFriday(inside[inside.length - 1]);
+    else if (locked) { /* no dates here: keep what we had */ }
+    else if (own) carry = new Date(own.getFullYear(), own.getMonth(), own.getDate());
+    else if (anchor) carry = anchor;
+    else { const f = lastOpenFriday(y, m); if (f) carry = f; }
+  }
+  return { anchors: out, carry: carry };
+}
+
+// ── WHERE THE CALENDAR STARTS ───────────────────────────────────────────────────────────────
+// Normally at the current month. When nothing is left to see or do in it, at the next month instead, so nobody
+// opens on a month that is already over. "Nothing left" means all of these (the cheap checks come first, and the
+// check stops at the first thing it finds):
+//   1. no Satsang still to come this month (a Satsang today still counts);
+//   2. no featured event that has not started yet (one that already began counts as past);
+//   3. no date left to reserve this month.
+function currentMonthIsDone() {
+  const y = MIN_YEAR, m = MIN_MONTH, today = TODAY.getDate();
+  let upcoming = false;
+  bookedKeys.forEach(function(k) {
+    if (upcoming) return;
+    const p = k.split('-');
+    if (parseInt(p[0], 10) === y && parseInt(p[1], 10) === m + 1 && parseInt(p[2], 10) >= today) upcoming = true;
+  });
+  if (upcoming) return false;
+
+  const days = new Date(y, m + 1, 0).getDate();
+  for (let d = today; d <= days; d++) {
+    const se = scheduleMap[y + '-' + (m + 1) + '-' + d];
+    if (!se || se.type !== 'event') continue;
+    const prev = scheduleMap[dateKey(new Date(y, m, d - 1))];
+    if (!(prev && prev.type === 'event' && normLabel(prev.label) === normLabel(se.label))) return false;   // an event starting today or later
+  }
+  return !monthHasAvailable(y, m);
+}
+
+// Decided once, with the data the page has just received (no extra request, nothing is stored)
+function chooseStartMonth() {
+  startOffset = 0;
+  autoAnchors = buildCycle(0, reservedDatesSorted()).anchors;   // needed to tell whether a date is still open this month
+  if (currentMonthIsDone()) startOffset = 1;
+}
+
 // If no date can be reserved anywhere in the months shown (all full, or locked), open the next month.
-// A new month opens with every second weekend available. Repeats while nothing is available.
-// A month you locked, or one that has its own "alternate" row in the Schedule tab, is left exactly as you set it.
+// A newly opened month shows every second weekend. Repeats while nothing is available.
 function recomputeWindow() {
-  autoAnchors = [];
+  const reserved = reservedDatesSorted();            // sorted once for this whole pass
   let extra = 0;
-  while (extra < MAX_EXTRA_MONTHS) {
+  while (true) {
+    const cycle = buildCycle(MONTHS_AHEAD + extra, reserved);
+    autoAnchors = cycle.anchors;
     let anyOpen = false;
     for (let i = 0; i <= MONTHS_AHEAD + extra && !anyOpen; i++) {
       const dt = monthStart(i);
       if (monthHasAvailable(dt.getFullYear(), dt.getMonth())) anyOpen = true;
     }
-    if (anyOpen) break;
+    if (anyOpen || extra >= MAX_EXTRA_MONTHS) break;
 
+    // Nothing can be reserved. Open the next month, but only if there is a cycle to continue
+    // (a month you locked, or one with its own pattern in the sheet, opens as you set it).
     const nx = monthStart(MONTHS_AHEAD + extra + 1);
     const ny = nx.getFullYear(), nm = nx.getMonth();
     const locked = lockedMonths.has(ny + '-' + String(nm + 1).padStart(2, '0'));
     const hasOwnPattern = alternateAnchors.some(function(a) { return a.getFullYear() === ny && a.getMonth() === nm; });
-    if (!locked && !hasOwnPattern) {
-      const anchor = autoAnchorFor(ny, nm);
-      if (!anchor) break;                            // nothing reserved yet: no cycle to continue
-      autoAnchors.push(anchor);
-    }
+    if (!locked && !hasOwnPattern && !cycle.carry) break;
     extra++;
   }
   extraMonths = extra;
   // If the window shrank (e.g. a date was freed up) while viewing the last month, step back
   const last = lastOpenMonth();
   if (viewYear * 12 + viewMonth > last.year * 12 + last.month) { viewYear = last.year; viewMonth = last.month; }
+  // ...and never show a month before the first one shown (the current month when it has nothing left in it)
+  const first = monthStart(0);
+  if (viewYear * 12 + viewMonth < first.getFullYear() * 12 + first.getMonth()) { viewYear = first.getFullYear(); viewMonth = first.getMonth(); }
 }
 
 function checkFullyBooked() {
@@ -813,7 +904,7 @@ function makeBand(seg) {
 }
 
 function renderCal() {
-  document.getElementById('cal-month-label').textContent = MONTHS[viewMonth] + ' ' + viewYear;
+  document.getElementById('cal-month-label').textContent = (loadState === 'loading') ? '' : MONTHS[viewMonth] + ' ' + viewYear;
   const grid = document.getElementById('cal-grid');
   grid.innerHTML = '';
 
@@ -913,8 +1004,8 @@ function renderCal() {
           el.onclick = (function(dt) { return function() { pickDate(dt); }; })(thisDate);
         }
       } else {
-        // SKIP weekend — always inactive
-        el.className = 'cal-cell inactive';
+        // SKIP weekend. A reservation that sits on a skipped weekend still shows as reserved (it never disappears).
+        el.className = (isBooked && !isPast) ? 'cal-cell booked' : 'cal-cell inactive';
       }
 
     } else if (schedEntry && schedEntry.type === 'event') {
@@ -1142,7 +1233,13 @@ function wireDetailModal() {
 
 // ── NAV ─────────────────────────────────────────────────────────
 function updateNavButtons() {
-  document.getElementById('cal-prev').disabled = (viewMonth === MIN_MONTH && viewYear === MIN_YEAR);
+  if (loadState === 'loading') {            // the starting month is not known until the data arrives
+    document.getElementById('cal-prev').disabled = true;
+    document.getElementById('cal-next').disabled = true;
+    return;
+  }
+  const first = monthStart(0);
+  document.getElementById('cal-prev').disabled = (viewMonth === first.getMonth() && viewYear === first.getFullYear());
   const last = lastOpenMonth();
   document.getElementById('cal-next').disabled = (viewMonth === last.month && viewYear === last.year);
 }
@@ -1151,7 +1248,8 @@ function calNav(dir) {
   viewMonth += dir;
   if (viewMonth > 11) { viewMonth = 0; viewYear++; }
   if (viewMonth < 0) { viewMonth = 11; viewYear--; }
-  if (viewYear < MIN_YEAR || (viewYear === MIN_YEAR && viewMonth < MIN_MONTH)) { viewMonth = MIN_MONTH; viewYear = MIN_YEAR; }
+  const first = monthStart(0);
+  if (viewYear * 12 + viewMonth < first.getFullYear() * 12 + first.getMonth()) { viewMonth = first.getMonth(); viewYear = first.getFullYear(); }
   const last = lastOpenMonth();
   if (viewYear > last.year || (viewYear === last.year && viewMonth > last.month)) { viewMonth = last.month; viewYear = last.year; }
   renderCal();
