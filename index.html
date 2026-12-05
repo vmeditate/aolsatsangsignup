@@ -1176,7 +1176,18 @@ function showModal(trigger) {
   document.getElementById('dm-close').focus();
 }
 
+// Opening a popup closes the signup form (and clears the picked date) so only the popup is in front of the person
+function closeSignup() {
+  const had = selDate !== null;
+  selDate = null; selTime = null;
+  document.getElementById('form-card').style.display = 'none';
+  document.getElementById('success-card').classList.remove('visible');
+  document.getElementById('error-banner').classList.remove('visible');
+  if (had) renderCal();
+}
+
 function openDetails(date, trigger) {
+  closeSignup();
   const info = detailsMap[dateKey(date)];
   const body = document.getElementById('dm-body');
   document.getElementById('dm-title').textContent = fmtDisplay(date);
@@ -1193,6 +1204,7 @@ function openDetails(date, trigger) {
 
 // Popup for a featured event: the event's name as the title and its "Details" text (line breaks kept, links clickable)
 function openEventInfo(label, info, url, trigger) {
+  closeSignup();
   const body = document.getElementById('dm-body');
   document.getElementById('dm-title').textContent = label;
   body.innerHTML = '';
