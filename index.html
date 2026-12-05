@@ -421,7 +421,7 @@ let startChosen = false;  // the starting month is decided once, when the data f
 let bookedKeys = new Set();
 let cycleSeed = null;   // date of the most recent Satsang that already happened (from the server): only used to carry on the every-second-weekend cycle
 let bookedWeeks = new Set();
-let detailsMap = {};   // dateKey -> { name, email, area (the city), time, notes, rsvp } for reserved dates
+let detailsMap = {};   // dateKey -> { name, email, area (the location shown: the city, or the full address on the day of the Satsang), time, notes, rsvp } for reserved dates
 let scheduleMap = {};
 let eventUrlByLabel = {};   // normalised event name -> first link found for it in the Schedule tab
 let lockedMonths = new Set();
@@ -544,7 +544,7 @@ async function fetchData() {
 
     cycleSeed = toDate(json.lastPast);
 
-    // Details for reserved dates (shown in the popup): name, city, email, time, notes, RSVP link. The phone and full address are never sent.
+    // Details for reserved dates (shown in the popup): name, city, email, time, notes, RSVP link. The phone is never sent; the full address only reaches the page as the location on the day of the Satsang (7 am to 9 pm).
     detailsMap = {};
     (json.details || []).forEach(function(row) {
       var d = toDate(row.date);
@@ -1110,7 +1110,7 @@ function dmRow(label, fill) {
   return row;
 }
 
-// Fills a container with one Satsang's details (time, city, host, email, notes) and the RSVP button if there is a link
+// Fills a container with one Satsang's details (time, location, host, email, notes) and the RSVP button if there is a link
 function fillDetails(container, info) {
   if (info.time)  container.appendChild(dmRow('Time',      function(v) { v.textContent = info.time; }));
   if (info.area)  container.appendChild(dmRow('Location',  function(v) { v.textContent = info.area; }));
