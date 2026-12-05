@@ -156,6 +156,7 @@ word-break: break-word;
 .cal-band-nums span { flex: 1 1 0; text-align: center; }
 .cal-band-label { font-family: 'Jost', sans-serif; font-size: 11px; font-weight: 500; line-height: 1.1; text-align: center; margin-top: 3px; padding: 0 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .cal-band-link, .cal-cell.event.cal-event-link { cursor: pointer; }
+button.cal-band { font: inherit; appearance: none; -webkit-appearance: none; width: auto; margin: 0; text-align: center; -webkit-tap-highlight-color: transparent; }
 a.cal-band, a.cal-cell.event { text-decoration: none; }
 .cal-band-link:hover, .cal-cell.event.cal-event-link:hover { background: #A9C1E3; }
 .cal-band-link:focus-visible, .cal-event-link:focus-visible { outline: 3px solid var(--earth-dark); outline-offset: 2px; }
@@ -230,6 +231,7 @@ font-family: 'Jost', sans-serif;
 .dm-value a { color: var(--warm-blue); text-decoration: underline; }
 .dm-done { margin-top: 0.4rem; flex: 0 0 auto; }
 #dm-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.dm-text { font-size: 0.95rem; font-weight: 400; color: var(--ink); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 0.4rem; }
 .dm-empty { font-size: 0.95rem; color: var(--ink-mid); line-height: 1.6; margin-bottom: 0.9rem; }
 /* Upcoming Satsangs list inside the popup */
 .dm-entry { padding-top: 1rem; margin-top: 1rem; border-top: 0.5px solid var(--border-strong); }
@@ -424,6 +426,7 @@ let bookedWeeks = new Set();
 let detailsMap = {};   // dateKey -> { name, email, area (the location shown: the city, or the full address on the day of the Satsang), time, notes, rsvp } for reserved dates
 let scheduleMap = {};
 let eventUrlByLabel = {};   // normalised event name -> first link found for it in the Schedule tab
+let eventInfoByLabel = {};  // normalised event name -> first "Details" text found for it in the Schedule tab
 let lockedMonths = new Set();
 let alternateAnchors = []; // Friday dates that anchor biweekly availability (from the Schedule tab)
 let autoAnchors = [];      // same idea, created automatically for every month not set up in the Schedule tab (see EVERY-SECOND-WEEKEND CYCLE)
@@ -561,6 +564,7 @@ async function fetchData() {
 
     scheduleMap = {};
     eventUrlByLabel = {};
+    eventInfoByLabel = {};
     lockedMonths = new Set();
     alternateAnchors = [];
 
@@ -598,13 +602,16 @@ async function fetchData() {
 
       const entryType = label.toLowerCase() === 'inactive' ? 'inactive' : (label ? 'event' : 'inactive');
       const entryUrl = entryType === 'event' ? cleanWebUrl(row.url) : '';
+      const entryInfo = entryType === 'event' ? String(row.info || '').trim() : '';
       scheduleMap[dateKey(d)] = {
         type: entryType,
         label: label.toLowerCase() === 'inactive' ? '' : label,
-        url: entryUrl
+        url: entryUrl,
+        info: entryInfo
       };
       // Remember the first link given for each event name, so one link on any row covers the whole event
       if (entryUrl && !eventUrlByLabel[normLabel(label)]) eventUrlByLabel[normLabel(label)] = entryUrl;
+      if (entryInfo && !eventInfoByLabel[normLabel(label)]) eventInfoByLabel[normLabel(label)] = entryInfo;
     });
 
     // Safety pass: remove any locked-month dates that slipped into scheduleMap
@@ -880,15 +887,32 @@ function toEventLink(cell, url, label, date) {
   return a;
 }
 
+// Turns a single featured-event cell that has "Details" text into a button that opens the details popup
+function toEventInfoButton(cell, label, info, url, date) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = cell.className + ' cal-event-link';
+  while (cell.firstChild) btn.appendChild(cell.firstChild);
+  btn.title = label;
+  btn.setAttribute('aria-label', label + ', ' + fmtDisplay(date) + '. View event details.');
+  btn.onclick = function() { openEventInfo(label, info, url, btn); };
+  return btn;
+}
+
 // One joined band for several consecutive days of the same featured event (label shown once)
 function makeBand(seg) {
-  const band = document.createElement(seg.url ? 'a' : 'div');
-  band.className = 'cal-band s' + seg.len + (seg.url ? ' cal-band-link' : '');
+  const band = document.createElement(seg.info ? 'button' : (seg.url ? 'a' : 'div'));
+  band.className = 'cal-band s' + seg.len + ((seg.info || seg.url) ? ' cal-band-link' : '');
   band.title = seg.label;
   const startDt = new Date(viewYear, viewMonth, seg.day);
   const endDt = new Date(viewYear, viewMonth, seg.day + seg.len - 1);
   const rangeText = seg.label + ', ' + fmtDisplay(startDt) + ' to ' + fmtDisplay(endDt);
-  if (seg.url) {
+  if (seg.info) {
+    // Event has "Details" text in the Schedule tab: the whole band opens the details popup
+    band.type = 'button';
+    band.setAttribute('aria-label', rangeText + '. View event details.');
+    band.onclick = function() { openEventInfo(seg.label, seg.info, seg.url, band); };
+  } else if (seg.url) {
     // Event has a link in the Schedule tab: the whole band opens the event page
     band.href = seg.url;
     band.target = '_blank';
@@ -953,7 +977,12 @@ function renderCal() {
       segUrl = scheduleMap[dateKey(new Date(viewYear, viewMonth, day + i))].url || '';
     }
     segUrl = segUrl || eventUrlByLabel[k] || '';
-    segByDay[day] = { day: day, len: len, label: scheduleMap[dateKey(new Date(viewYear, viewMonth, day))].label, url: segUrl };
+    let segInfo = '';
+    for (let i = 0; i < len && !segInfo; i++) {
+      segInfo = scheduleMap[dateKey(new Date(viewYear, viewMonth, day + i))].info || '';
+    }
+    segInfo = segInfo || eventInfoByLabel[k] || '';
+    segByDay[day] = { day: day, len: len, label: scheduleMap[dateKey(new Date(viewYear, viewMonth, day))].label, url: segUrl, info: segInfo };
     if (len > 1) bandKeys[k] = true;
     day += len;
   }
@@ -1051,7 +1080,9 @@ function renderCal() {
     // A single featured-event day with a link becomes clickable
     if (el.classList.contains('event')) {
       const evUrl = (schedEntry && schedEntry.url) || eventUrlByLabel[normLabel(schedEntry && schedEntry.label)] || '';
-      if (evUrl) el = toEventLink(el, evUrl, schedEntry.label, thisDate);
+      const evInfo = (schedEntry && schedEntry.info) || eventInfoByLabel[normLabel(schedEntry && schedEntry.label)] || '';
+      if (evInfo) el = toEventInfoButton(el, schedEntry.label, evInfo, evUrl, thisDate);
+      else if (evUrl) el = toEventLink(el, evUrl, schedEntry.label, thisDate);
     }
 
     grid.appendChild(el);
@@ -1151,6 +1182,29 @@ function openDetails(date, trigger) {
     body.appendChild(dmRow('Details', function(v) { v.textContent = 'Details for this Satsang are not available right now.'; }));
   } else {
     fillDetails(body, info);
+  }
+  showModal(trigger);
+}
+
+// Popup for a featured event: the event's name as the title and its "Details" text (line breaks kept, links clickable)
+function openEventInfo(label, info, url, trigger) {
+  const body = document.getElementById('dm-body');
+  document.getElementById('dm-title').textContent = label;
+  body.innerHTML = '';
+  body.className = '';
+  const text = document.createElement('div');
+  text.className = 'dm-text';
+  appendLinkedText(text, info);
+  body.appendChild(text);
+  const link = cleanWebUrl(url);
+  if (link) {
+    const a = document.createElement('a');
+    a.className = 'btn-primary dm-rsvp';
+    a.href = link;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = 'Event page';
+    body.appendChild(a);
   }
   showModal(trigger);
 }
