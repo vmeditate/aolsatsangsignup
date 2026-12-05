@@ -232,6 +232,8 @@ font-family: 'Jost', sans-serif;
 .dm-done { margin-top: 0.4rem; flex: 0 0 auto; }
 #dm-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .dm-text { font-size: 0.95rem; font-weight: 400; color: var(--ink); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 0.4rem; }
+.dm-text strong { font-weight: 700; }
+.dm-text em { font-style: italic; }
 .dm-empty { font-size: 0.95rem; color: var(--ink-mid); line-height: 1.6; margin-bottom: 0.9rem; }
 /* Upcoming Satsangs list inside the popup */
 .dm-entry { padding-top: 1rem; margin-top: 1rem; border-top: 0.5px solid var(--border-strong); }
@@ -426,7 +428,7 @@ let bookedWeeks = new Set();
 let detailsMap = {};   // dateKey -> { name, email, area (the location shown: the city, or the full address on the day of the Satsang), time, notes, rsvp } for reserved dates
 let scheduleMap = {};
 let eventUrlByLabel = {};   // normalised event name -> first link found for it in the Schedule tab
-let eventInfoByLabel = {};  // normalised event name -> first "Details" text found for it in the Schedule tab
+let eventInfoByLabel = {};  // normalised event name -> first "Details" found for it in the Schedule tab: { text, rich } (rich = pieces of text with bold/italic, or null)
 let lockedMonths = new Set();
 let alternateAnchors = []; // Friday dates that anchor biweekly availability (from the Schedule tab)
 let autoAnchors = [];      // same idea, created automatically for every month not set up in the Schedule tab (see EVERY-SECOND-WEEKEND CYCLE)
@@ -603,15 +605,17 @@ async function fetchData() {
       const entryType = label.toLowerCase() === 'inactive' ? 'inactive' : (label ? 'event' : 'inactive');
       const entryUrl = entryType === 'event' ? cleanWebUrl(row.url) : '';
       const entryInfo = entryType === 'event' ? String(row.info || '').trim() : '';
+      const entryRich = (entryInfo && Array.isArray(row.infoRich) && row.infoRich.length) ? row.infoRich : null;
       scheduleMap[dateKey(d)] = {
         type: entryType,
         label: label.toLowerCase() === 'inactive' ? '' : label,
         url: entryUrl,
-        info: entryInfo
+        info: entryInfo,
+        rich: entryRich
       };
       // Remember the first link given for each event name, so one link on any row covers the whole event
       if (entryUrl && !eventUrlByLabel[normLabel(label)]) eventUrlByLabel[normLabel(label)] = entryUrl;
-      if (entryInfo && !eventInfoByLabel[normLabel(label)]) eventInfoByLabel[normLabel(label)] = entryInfo;
+      if (entryInfo && !eventInfoByLabel[normLabel(label)]) eventInfoByLabel[normLabel(label)] = { text: entryInfo, rich: entryRich };
     });
 
     // Safety pass: remove any locked-month dates that slipped into scheduleMap
@@ -977,11 +981,12 @@ function renderCal() {
       segUrl = scheduleMap[dateKey(new Date(viewYear, viewMonth, day + i))].url || '';
     }
     segUrl = segUrl || eventUrlByLabel[k] || '';
-    let segInfo = '';
+    let segInfo = null;
     for (let i = 0; i < len && !segInfo; i++) {
-      segInfo = scheduleMap[dateKey(new Date(viewYear, viewMonth, day + i))].info || '';
+      const sm = scheduleMap[dateKey(new Date(viewYear, viewMonth, day + i))];
+      if (sm.info) segInfo = { text: sm.info, rich: sm.rich };
     }
-    segInfo = segInfo || eventInfoByLabel[k] || '';
+    segInfo = segInfo || eventInfoByLabel[k] || null;
     segByDay[day] = { day: day, len: len, label: scheduleMap[dateKey(new Date(viewYear, viewMonth, day))].label, url: segUrl, info: segInfo };
     if (len > 1) bandKeys[k] = true;
     day += len;
@@ -1080,7 +1085,7 @@ function renderCal() {
     // A single featured-event day with a link becomes clickable
     if (el.classList.contains('event')) {
       const evUrl = (schedEntry && schedEntry.url) || eventUrlByLabel[normLabel(schedEntry && schedEntry.label)] || '';
-      const evInfo = (schedEntry && schedEntry.info) || eventInfoByLabel[normLabel(schedEntry && schedEntry.label)] || '';
+      const evInfo = (schedEntry && schedEntry.info) ? { text: schedEntry.info, rich: schedEntry.rich } : (eventInfoByLabel[normLabel(schedEntry && schedEntry.label)] || null);
       if (evInfo) el = toEventInfoButton(el, schedEntry.label, evInfo, evUrl, thisDate);
       else if (evUrl) el = toEventLink(el, evUrl, schedEntry.label, thisDate);
     }
@@ -1194,7 +1199,17 @@ function openEventInfo(label, info, url, trigger) {
   body.className = '';
   const text = document.createElement('div');
   text.className = 'dm-text';
-  appendLinkedText(text, info);
+  if (info.rich) {
+    // part of the text is bold or italic: build it piece by piece (never from HTML)
+    info.rich.forEach(function(seg) {
+      let holder = text;
+      if (seg.b) { const b = document.createElement('strong'); holder.appendChild(b); holder = b; }
+      if (seg.i) { const em = document.createElement('em'); holder.appendChild(em); holder = em; }
+      appendLinkedText(holder, String(seg.t || ''));
+    });
+  } else {
+    appendLinkedText(text, info.text);
+  }
   body.appendChild(text);
   const link = cleanWebUrl(url);
   if (link) {
