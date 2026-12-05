@@ -175,6 +175,7 @@ a.cal-band, a.cal-cell.event { text-decoration: none; }
 /* ── FORMS ── */
 label.field-label { display: block; font-size: 0.71rem; font-weight: 500; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.35rem; }
 input[type=text], input[type=email], input[type=tel] { width: 100%; padding: 0.6rem 0.85rem; border: 1px solid var(--border-strong); border-radius: 8px; font-family: 'Jost', sans-serif; font-size: 0.88rem; font-weight: 300; background: var(--cream); color: var(--ink); outline: none; transition: border-color 0.15s, box-shadow 0.15s; }
+.field-hint { font-size: 0.72rem; color: #7A2010; margin-top: 0.3rem; line-height: 1.4; }
 input:focus { border-color: var(--saffron); box-shadow: 0 0 0 3px rgba(232,160,69,0.15); }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.85rem; margin-bottom: 0.85rem; }
 .form-row.full { grid-template-columns: 1fr; }
@@ -343,13 +344,20 @@ Sorry, this date was just booked by someone else. Please choose another date.
 <div class="form-row full">
 <div class="form-group">
 <label class="field-label" for="f-email">Email *</label>
-<input type="email" id="f-email" oninput="chkBook()">
+<input type="email" id="f-email" autocomplete="email" oninput="chkBook()" onblur="showEmailHint(true)">
+<div class="field-hint" id="email-hint" style="display:none;">Enter a valid email address, like name@example.com.</div>
 </div>
 </div>
 <div class="form-row full">
 <div class="form-group">
-<label class="field-label" for="f-area">Location *</label>
-<input type="text" id="f-area" oninput="chkBook()">
+<label class="field-label" for="f-city">City *</label>
+<input type="text" id="f-city" autocomplete="address-level2" oninput="chkBook()">
+</div>
+</div>
+<div class="form-row full">
+<div class="form-group">
+<label class="field-label" for="f-address">Address *</label>
+<input type="text" id="f-address" autocomplete="street-address" oninput="chkBook()">
 </div>
 </div>
 <div class="form-row full">
@@ -411,8 +419,9 @@ let startChosen = false;  // the starting month is decided once, when the data f
 
 // ── STATE ───────────────────────────────────────────────────────
 let bookedKeys = new Set();
+let cycleSeed = null;   // date of the most recent Satsang that already happened (from the server): only used to carry on the every-second-weekend cycle
 let bookedWeeks = new Set();
-let detailsMap = {};   // dateKey -> { name, phone, area, time, notes } for reserved dates
+let detailsMap = {};   // dateKey -> { name, email, area (the city), time, notes, rsvp } for reserved dates
 let scheduleMap = {};
 let eventUrlByLabel = {};   // normalised event name -> first link found for it in the Schedule tab
 let lockedMonths = new Set();
@@ -533,14 +542,16 @@ async function fetchData() {
       bookedWeeks.add(fridayKey(d));
     });
 
-    // Details for reserved dates (shown in the popup). Email is never sent by the server.
+    cycleSeed = toDate(json.lastPast);
+
+    // Details for reserved dates (shown in the popup): name, city, email, time, notes, RSVP link. The phone and full address are never sent.
     detailsMap = {};
     (json.details || []).forEach(function(row) {
       var d = toDate(row.date);
       if (!d) return;
       detailsMap[dateKey(d)] = {
         name:  String(row.name  || '').trim(),
-        phone: String(row.phone || '').trim(),
+        email: String(row.email || '').trim(),
         area:  String(row.area  || '').trim(),
         time:  String(row.time  || '').trim(),
         notes: String(row.notes || '').trim(),
@@ -683,6 +694,7 @@ function weekendFriday(d) {
 // Reserved dates (not the ones opened by hand), oldest first
 function reservedDatesSorted() {
   const out = [];
+  if (cycleSeed) out.push(cycleSeed);   // the server only sends the latest past Satsang (never an "Open" one)
   bookedKeys.forEach(function(k) {
     const se = scheduleMap[k];
     if (se && se.type === 'open') return;
@@ -752,7 +764,7 @@ function buildCycle(lastOffset, reserved) {
 // opens on a month that is already over. "Nothing left" means all of these (the cheap checks come first, and the
 // check stops at the first thing it finds):
 //   1. no Satsang still to come this month (a Satsang today still counts);
-//   2. no featured event that has not started yet (one that already began counts as past);
+//   2. no featured event still to come or still running (an event stays for as long as its dates last: through its last day);
 //   3. no date left to reserve this month.
 function currentMonthIsDone() {
   const y = MIN_YEAR, m = MIN_MONTH, today = TODAY.getDate();
@@ -767,9 +779,7 @@ function currentMonthIsDone() {
   const days = new Date(y, m + 1, 0).getDate();
   for (let d = today; d <= days; d++) {
     const se = scheduleMap[y + '-' + (m + 1) + '-' + d];
-    if (!se || se.type !== 'event') continue;
-    const prev = scheduleMap[dateKey(new Date(y, m, d - 1))];
-    if (!(prev && prev.type === 'event' && normLabel(prev.label) === normLabel(se.label))) return false;   // an event starting today or later
+    if (se && se.type === 'event') return false;   // an event day today or later: the event is still on, so the month stays
   }
   return !monthHasAvailable(y, m);
 }
@@ -1051,14 +1061,6 @@ function renderCal() {
 }
 
 // ── SATSANG DETAILS POPUP ───────────────────────────────────────
-function formatPhone(p) {
-  const raw = String(p || '').trim();
-  const digits = raw.replace(/\D/g, '');
-  const ten = (digits.length === 11 && digits[0] === '1') ? digits.slice(1) : digits;
-  if (ten.length === 10) return ten.slice(0,3) + '.' + ten.slice(3,6) + '.' + ten.slice(6);
-  return raw;
-}
-
 // Adds text to an element, turning http(s) links into clickable links (built with the DOM, never innerHTML)
 function appendLinkedText(el, text) {
   const re = /https?:\/\/[^\s<>"']+/gi;
@@ -1108,12 +1110,12 @@ function dmRow(label, fill) {
   return row;
 }
 
-// Fills a container with one Satsang's details (time, location, host, phone, notes) and the RSVP button if there is a link
+// Fills a container with one Satsang's details (time, city, host, email, notes) and the RSVP button if there is a link
 function fillDetails(container, info) {
   if (info.time)  container.appendChild(dmRow('Time',      function(v) { v.textContent = info.time; }));
   if (info.area)  container.appendChild(dmRow('Location',  function(v) { v.textContent = info.area; }));
   if (info.name)  container.appendChild(dmRow('Hosted by', function(v) { v.textContent = info.name; }));
-  if (info.phone) container.appendChild(dmRow('Phone',     function(v) { v.textContent = formatPhone(info.phone); }));
+  if (info.email) container.appendChild(dmRow('Email',     function(v) { v.textContent = info.email; }));
   if (info.notes) container.appendChild(dmRow('Notes',     function(v) { appendLinkedText(v, info.notes); }));
   // Shown only when the sheet's "rsvpform" column has a valid link for this date
   const rsvpUrl = cleanWebUrl(info.rsvp);
@@ -1268,8 +1270,11 @@ function pickDate(d) {
   document.getElementById('f-name').value = '';
   document.getElementById('f-phone').value = '';
   document.getElementById('f-email').value = '';
-  document.getElementById('f-area').value = '';
+  document.getElementById('f-city').value = '';
+  document.getElementById('f-address').value = '';
   document.getElementById('f-notes').value = '';
+  document.getElementById('email-hint').style.display = 'none';
+  document.getElementById('email-hint').dataset.shown = '';
   chkBook();
   document.getElementById('form-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -1287,12 +1292,26 @@ function renderTimes() {
 }
 
 // ── VALIDATION ──────────────────────────────────────────────────
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Shows "Enter a valid email address" once the person has left the field with something that is not an email,
+// and clears it as soon as the email is fine
+function showEmailHint(fromBlur) {
+  const hint = document.getElementById('email-hint');
+  const v = document.getElementById('f-email').value.trim();
+  const bad = v !== '' && !EMAIL_RE.test(v);
+  if (fromBlur && bad) hint.dataset.shown = '1';
+  hint.style.display = (bad && hint.dataset.shown === '1') ? 'block' : 'none';
+}
+
 function chkBook() {
+  showEmailHint(false);
   const ok = selDate && selTime &&
     document.getElementById('f-name').value.trim() &&
     document.getElementById('f-phone').value.trim() &&
-    document.getElementById('f-area').value.trim() &&
-    document.getElementById('f-email').value.trim();
+    document.getElementById('f-city').value.trim() &&
+    document.getElementById('f-address').value.trim() &&
+    EMAIL_RE.test(document.getElementById('f-email').value.trim());
   document.getElementById('book-btn').disabled = !ok;
 }
 
@@ -1305,7 +1324,8 @@ async function submitBook() {
   const name    = document.getElementById('f-name').value.trim();
   const phone   = document.getElementById('f-phone').value.trim();
   const email   = document.getElementById('f-email').value.trim();
-  const area    = document.getElementById('f-area').value.trim();
+  const city    = document.getElementById('f-city').value.trim();
+  const address = document.getElementById('f-address').value.trim();
   const notes   = document.getElementById('f-notes').value.trim();
   const dateDisplay = fmtDisplay(selDate);
   const dateSend = selDate.getFullYear() + '-' +
@@ -1313,9 +1333,10 @@ async function submitBook() {
     String(selDate.getDate()).padStart(2,'0');
   const timeStr = selTime;
 
-  lastBooking = { name, phone, email, area, date: dateSend, dateDisplay, time: timeStr, notes };
+  lastBooking = { name, phone, email, city, address, date: dateSend, dateDisplay, time: timeStr, notes };
 
   let status = 'ok';
+  let serverMessage = '';
   try {
     const res = await fetch(SHEET_URL, {
       method: 'POST',
@@ -1323,6 +1344,7 @@ async function submitBook() {
     });
     const json = await res.json();
     status = json.status;
+    serverMessage = String(json.message || '');
   } catch(e) {
     status = 'error';
     console.warn('Post failed', e);
@@ -1340,15 +1362,15 @@ async function submitBook() {
 
   if (status === 'error') {
     btn.disabled = false;
-    document.getElementById('error-banner').textContent = 'Something went wrong. Please try again.';
+    document.getElementById('error-banner').textContent = serverMessage || 'Something went wrong. Please try again.';
     document.getElementById('error-banner').classList.add('visible');
     return;
   }
 
-  // Mark locally (email is intentionally not kept for display)
+  // Mark locally, showing what the popup will show once the page reloads
   bookedKeys.add(dateKey(selDate));
   bookedWeeks.add(fridayKey(selDate));
-  detailsMap[dateKey(selDate)] = { name: name, phone: phone, area: area, time: timeStr, notes: notes, rsvp: '' };
+  detailsMap[dateKey(selDate)] = { name: name, email: email, area: city, time: timeStr, notes: notes, rsvp: '' };
   selDate = null; selTime = null;
   recomputeWindow();
   updateNavButtons();
@@ -1364,11 +1386,11 @@ async function submitBook() {
 
 // ── WHATSAPP ─────────────────────────────────────────────────────
 function shareWA() {
-  const { name, dateDisplay, time, area } = lastBooking;
+  const { dateDisplay, time, city } = lastBooking;
   const msg = encodeURIComponent(
     'AOL Satsang Schedule — DMV\n\n' +
     'I just signed up for Satsang!\n' +
-    'Date: ' + dateDisplay + '\nTime: ' + time + '\nArea: ' + area +
+    'Date: ' + dateDisplay + '\nTime: ' + time + '\nArea: ' + city +
     '\n\nJoin us — sign up: https://vmeditate.github.io/aolsatsangsignup\n\nJai Gurudev!'
   );
   window.open('https://wa.me/?text=' + msg);
