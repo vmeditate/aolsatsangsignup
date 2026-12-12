@@ -548,6 +548,8 @@ async function fetchData() {
     });
 
     cycleSeed = toDate(json.lastPast);
+    // The weekend of the latest Satsang that already happened stays taken (e.g. a Friday Satsang still blocks that Sunday)
+    if (cycleSeed) bookedWeeks.add(dateKey(weekendFriday(cycleSeed)));
 
     // Details for reserved dates (shown in the popup): name, city, email, time, notes, RSVP link. The phone is never sent; the full address only reaches the page as the location on the day of the Satsang (7 am to 9 pm).
     detailsMap = {};
@@ -1065,6 +1067,9 @@ function renderCal() {
       }
     } else if (schedEntry && schedEntry.type === 'inactive') {
       el.className = 'cal-cell inactive';
+    } else if (isBooked && !isPast) {
+      // a reservation always shows as reserved, even on a day outside the usual Fri-Sun (e.g. a Thursday)
+      el.className = 'cal-cell booked';
     } else if (!isFriSatSun || isPast) {
       el.className = 'cal-cell inactive';
     } else if (isBooked) {
